@@ -1,0 +1,4 @@
+interface:
+  display_name: "课程平时成绩生成器"
+  short_description: "根据学生名单、签到和作业记录交互式生成课程平时成绩表"
+  default_prompt: "使用 $course-grade-calculator 检查当前目录的课程数据，先展示考试课、考查课两套默认计分比例，也支持自定义，确认后生成平时成绩。"

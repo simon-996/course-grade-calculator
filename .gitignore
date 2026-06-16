@@ -1,0 +1,11 @@
+.DS_Store
+node_modules/
+coverage/
+*.log
+*.tmp
+~$*
+.~lock*
+平时成绩输出/
+outputs/
+output/
+tmp/
