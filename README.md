@@ -17,10 +17,18 @@
 
 ## 安装
 
-将仓库克隆到 Codex skills 目录：
+将仓库克隆到 Codex skills 目录。
+
+macOS/Linux：
 
 ```bash
 git clone git@github.com:simon-996/course-grade-calculator.git ~/.codex/skills/course-grade-calculator
+```
+
+Windows PowerShell：
+
+```powershell
+git clone git@github.com:simon-996/course-grade-calculator.git "$env:USERPROFILE\.codex\skills\course-grade-calculator"
 ```
 
 如果已存在同名目录，可先备份旧目录后再替换。安装后，在 Codex 中使用：
@@ -32,11 +40,18 @@ $course-grade-calculator 生成成绩
 ## 环境要求
 
 - Node.js 18 或更高版本。
-- macOS/Linux 命令行环境，需有 `/usr/bin/unzip` 和 `/usr/bin/zip`。
-- 如需读取 `.xls` 文件或使用 `.xls` 模板，需要安装 LibreOffice，并确保 `soffice` 可用。脚本会查找：
-  - `/opt/homebrew/bin/soffice`
-  - `/usr/local/bin/soffice`
-  - `soffice`
+- 支持原生 macOS、原生 Windows、Linux 和 WSL。
+- `.xlsx` 文件读写使用内置 Node.js ZIP 实现，不依赖系统 `zip` 或 `unzip` 命令。
+- 如需读取 `.xls` 文件或使用 `.xls` 模板，需要安装 LibreOffice。纯 `.xlsx` 输入和模板不需要 LibreOffice。
+- 可通过 `SOFFICE_PATH` 或 `LIBREOFFICE_PATH` 环境变量指定 LibreOffice 的 `soffice` 可执行文件。
+
+未指定环境变量时，脚本会查找以下位置：
+
+| 平台 | 默认查找位置 |
+|---|---|
+| macOS | `/Applications/LibreOffice.app/Contents/MacOS/soffice`, `/opt/homebrew/bin/soffice`, `/usr/local/bin/soffice`, `soffice` |
+| Windows | `C:\Program Files\LibreOffice\program\soffice.exe`, `C:\Program Files (x86)\LibreOffice\program\soffice.exe`, `soffice.exe`, `soffice` |
+| Linux/WSL | `/usr/bin/soffice`, `/usr/local/bin/soffice`, `soffice` |
 
 ## 目录结构
 
@@ -135,7 +150,7 @@ $course-grade-calculator 生成成绩
 
 预检只读取文件并生成配置草案，不生成成绩表。
 
-考试课：
+macOS/Linux 示例：
 
 ```bash
 node scripts/grade-calculator.mjs inspect \
@@ -144,7 +159,16 @@ node scripts/grade-calculator.mjs inspect \
   --config-output "/tmp/course-grade-config.json"
 ```
 
-考查课：
+Windows PowerShell 示例：
+
+```powershell
+node scripts\grade-calculator.mjs inspect `
+  --input "D:\课程数据\网页设计与制作" `
+  --preset assessment `
+  --config-output "$env:TEMP\course-grade-config.json"
+```
+
+考试课使用 `--preset exam`，考查课使用 `--preset assessment`。例如 macOS/Linux 考查课：
 
 ```bash
 node scripts/grade-calculator.mjs inspect \
@@ -157,9 +181,19 @@ node scripts/grade-calculator.mjs inspect \
 
 ### 生成
 
+macOS/Linux：
+
 ```bash
 node scripts/grade-calculator.mjs generate \
   --config "/tmp/course-grade-config.json" \
+  --confirmed
+```
+
+Windows PowerShell：
+
+```powershell
+node scripts\grade-calculator.mjs generate `
+  --config "$env:TEMP\course-grade-config.json" `
   --confirmed
 ```
 
@@ -168,6 +202,8 @@ node scripts/grade-calculator.mjs generate \
 ## 配置文件格式
 
 预检会生成 JSON 配置。常用字段如下：
+
+路径使用运行平台的绝对路径即可。Windows 路径写入 JSON 时需要转义反斜杠，例如 `D:\\课程数据\\网页设计与制作`。
 
 ```json
 {
@@ -243,6 +279,12 @@ node scripts/grade-calculator.mjs generate \
 
 ```bash
 node --test scripts/grade-calculator.test.mjs
+```
+
+Windows PowerShell 中也可以运行同一命令：
+
+```powershell
+node --test scripts\grade-calculator.test.mjs
 ```
 
 验证 skill 元数据和目录结构：

@@ -12,13 +12,13 @@ Generate auditable `.xlsx` regular-grade workbooks from student rosters, attenda
 ## Required Workflow
 
 1. Locate the course data directory. Identify each class's student roster, attendance workbook, homework/in-class exercise workbook, and optional grade template.
-2. Run inspection only. Use `--preset exam` for the 考试课默认比例 or `--preset assessment` for the 考查课默认比例 when the user has already specified one; otherwise use `--preset exam` and present both defaults as options:
+2. Run inspection only. Use `--preset exam` for the 考试课默认比例 or `--preset assessment` for the 考查课默认比例 when the user has already specified one; otherwise use `--preset exam` and present both defaults as options. Use a platform-native temporary config path, such as `/tmp/course-grade-config.json` on macOS/Linux or `%TEMP%\course-grade-config.json` on Windows:
 
 ```bash
-node ~/.codex/skills/course-grade-calculator/scripts/grade-calculator.mjs inspect \
+node <skill-directory>/scripts/grade-calculator.mjs inspect \
   --input "<course-directory>" \
   --preset exam \
-  --config-output "/tmp/course-grade-config.json"
+  --config-output "<config-json-path>"
 ```
 
 3. Present the inspection output to the user. Include:
@@ -33,8 +33,8 @@ node ~/.codex/skills/course-grade-calculator/scripts/grade-calculator.mjs inspec
 7. Generate only after confirmation:
 
 ```bash
-node ~/.codex/skills/course-grade-calculator/scripts/grade-calculator.mjs generate \
-  --config "/tmp/course-grade-config.json" \
+node <skill-directory>/scripts/grade-calculator.mjs generate \
+  --config "<config-json-path>" \
   --confirmed
 ```
 
@@ -72,6 +72,8 @@ All component scores and weighted totals use standard rounding to integers. Miss
 Read [references/configuration.md](references/configuration.md) when changing components, weights, thresholds, deductions, file paths, output names, or templates.
 
 The default template is [assets/default-grade-template.xlsx](assets/default-grade-template.xlsx). A supplied template must be an `.xls` or `.xlsx` regular-grade registration workbook with three worksheets and a compatible first-sheet title area.
+
+The script supports native macOS, native Windows, Linux, and WSL. `.xlsx` workbooks are read and written with built-in Node.js ZIP code and do not require system `zip` or `unzip`. Reading `.xls` input or using an `.xls` template requires LibreOffice; set `SOFFICE_PATH` or `LIBREOFFICE_PATH` when `soffice` is not in a standard location.
 
 ## Guardrails
 

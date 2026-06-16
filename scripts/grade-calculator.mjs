@@ -6,8 +6,11 @@ import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { deflateRaw as deflateRawCallback, inflateRaw as inflateRawCallback } from "node:zlib";
 
 const execFile = promisify(execFileCallback);
+const deflateRaw = promisify(deflateRawCallback);
+const inflateRaw = promisify(inflateRawCallback);
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const skillDir = path.dirname(scriptDir);
 const defaultTemplate = path.join(skillDir, "assets/default-grade-template.xlsx");
@@ -190,6 +193,213 @@ export function assertGenerationConfirmed(confirmed) {
   if (!confirmed) throw new Error("尚未获得用户明确确认，禁止生成平时成绩文件");
 }
 
+const crc32Table = Array.from({ length: 256 }, (_, index) => {
+  let value = index;
+  for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+  return value >>> 0;
+});
+
+function crc32(buffer) {
+  let value = 0xffffffff;
+  for (const byte of buffer) value = crc32Table[(value ^ byte) & 0xff] ^ (value >>> 8);
+  return (value ^ 0xffffffff) >>> 0;
+}
+
+function dosDateTime(date = new Date()) {
+  const year = Math.max(1980, date.getFullYear());
+  const dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+  const dosDate = ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  return { dosTime, dosDate };
+}
+
+function findEndOfCentralDirectory(buffer) {
+  const minimumOffset = Math.max(0, buffer.length - 0xffff - 22);
+  for (let offset = buffer.length - 22; offset >= minimumOffset; offset -= 1) {
+    if (buffer.readUInt32LE(offset) === 0x06054b50) return offset;
+  }
+  throw new Error("无效的 xlsx/zip 文件：找不到中央目录");
+}
+
+function decodeZipName(buffer, flags) {
+  return buffer.toString(flags & 0x0800 ? "utf8" : "utf8");
+}
+
+function assertSafeZipEntryName(name) {
+  const normalized = String(name).replaceAll("\\", "/");
+  if (!normalized || normalized.startsWith("/") || /^[a-zA-Z]:/.test(normalized) || normalized.split("/").includes("..")) {
+    throw new Error(`不安全的 zip 条目路径：${name}`);
+  }
+  return normalized;
+}
+
+function readZipCentralDirectory(buffer) {
+  const eocdOffset = findEndOfCentralDirectory(buffer);
+  const entryCount = buffer.readUInt16LE(eocdOffset + 10);
+  const centralDirectoryOffset = buffer.readUInt32LE(eocdOffset + 16);
+  const entries = [];
+  let offset = centralDirectoryOffset;
+  for (let index = 0; index < entryCount; index += 1) {
+    if (buffer.readUInt32LE(offset) !== 0x02014b50) throw new Error("无效的 xlsx/zip 文件：中央目录条目损坏");
+    const flags = buffer.readUInt16LE(offset + 8);
+    const method = buffer.readUInt16LE(offset + 10);
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const uncompressedSize = buffer.readUInt32LE(offset + 24);
+    const nameLength = buffer.readUInt16LE(offset + 28);
+    const extraLength = buffer.readUInt16LE(offset + 30);
+    const commentLength = buffer.readUInt16LE(offset + 32);
+    const localHeaderOffset = buffer.readUInt32LE(offset + 42);
+    const name = assertSafeZipEntryName(decodeZipName(buffer.subarray(offset + 46, offset + 46 + nameLength), flags));
+    entries.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset });
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  return entries;
+}
+
+export async function extractZipFile(file, destination) {
+  const buffer = await fs.readFile(file);
+  await fs.mkdir(destination, { recursive: true });
+  const destinationRoot = path.resolve(destination);
+  for (const entry of readZipCentralDirectory(buffer)) {
+    if (entry.name.endsWith("/")) continue;
+    const localHeaderOffset = entry.localHeaderOffset;
+    if (buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) throw new Error(`无效的 zip 本地文件头：${entry.name}`);
+    const nameLength = buffer.readUInt16LE(localHeaderOffset + 26);
+    const extraLength = buffer.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + nameLength + extraLength;
+    const compressed = buffer.subarray(dataStart, dataStart + entry.compressedSize);
+    let content;
+    if (entry.method === 0) content = compressed;
+    else if (entry.method === 8) content = await inflateRaw(compressed);
+    else throw new Error(`不支持的 zip 压缩方法 ${entry.method}：${entry.name}`);
+    if (content.length !== entry.uncompressedSize) throw new Error(`zip 条目解压长度不匹配：${entry.name}`);
+    const outputFile = path.resolve(destinationRoot, ...entry.name.split("/"));
+    if (outputFile !== destinationRoot && !outputFile.startsWith(destinationRoot + path.sep)) {
+      throw new Error(`不安全的 zip 解压路径：${entry.name}`);
+    }
+    await fs.mkdir(path.dirname(outputFile), { recursive: true });
+    await fs.writeFile(outputFile, content);
+  }
+}
+
+async function listDirectoryFiles(root) {
+  const files = [];
+  async function walk(directory) {
+    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else if (entry.isFile()) files.push(full);
+    }
+  }
+  await walk(root);
+  return files.sort();
+}
+
+function zipLocalHeader(nameBuffer, compressed, content, checksum, timeParts) {
+  const header = Buffer.alloc(30);
+  header.writeUInt32LE(0x04034b50, 0);
+  header.writeUInt16LE(20, 4);
+  header.writeUInt16LE(0x0800, 6);
+  header.writeUInt16LE(8, 8);
+  header.writeUInt16LE(timeParts.dosTime, 10);
+  header.writeUInt16LE(timeParts.dosDate, 12);
+  header.writeUInt32LE(checksum, 14);
+  header.writeUInt32LE(compressed.length, 18);
+  header.writeUInt32LE(content.length, 22);
+  header.writeUInt16LE(nameBuffer.length, 26);
+  header.writeUInt16LE(0, 28);
+  return Buffer.concat([header, nameBuffer, compressed]);
+}
+
+function zipCentralDirectoryHeader(nameBuffer, compressed, content, checksum, localHeaderOffset, timeParts) {
+  const header = Buffer.alloc(46);
+  header.writeUInt32LE(0x02014b50, 0);
+  header.writeUInt16LE(20, 4);
+  header.writeUInt16LE(20, 6);
+  header.writeUInt16LE(0x0800, 8);
+  header.writeUInt16LE(8, 10);
+  header.writeUInt16LE(timeParts.dosTime, 12);
+  header.writeUInt16LE(timeParts.dosDate, 14);
+  header.writeUInt32LE(checksum, 16);
+  header.writeUInt32LE(compressed.length, 20);
+  header.writeUInt32LE(content.length, 24);
+  header.writeUInt16LE(nameBuffer.length, 28);
+  header.writeUInt16LE(0, 30);
+  header.writeUInt16LE(0, 32);
+  header.writeUInt16LE(0, 34);
+  header.writeUInt16LE(0, 36);
+  header.writeUInt32LE(0, 38);
+  header.writeUInt32LE(localHeaderOffset, 42);
+  return Buffer.concat([header, nameBuffer]);
+}
+
+function zipEndOfCentralDirectory(entryCount, centralDirectorySize, centralDirectoryOffset) {
+  const footer = Buffer.alloc(22);
+  footer.writeUInt32LE(0x06054b50, 0);
+  footer.writeUInt16LE(0, 4);
+  footer.writeUInt16LE(0, 6);
+  footer.writeUInt16LE(entryCount, 8);
+  footer.writeUInt16LE(entryCount, 10);
+  footer.writeUInt32LE(centralDirectorySize, 12);
+  footer.writeUInt32LE(centralDirectoryOffset, 16);
+  footer.writeUInt16LE(0, 20);
+  return footer;
+}
+
+export async function createZipFileFromDirectory(sourceDirectory, outputFile) {
+  const root = path.resolve(sourceDirectory);
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  const timeParts = dosDateTime();
+  for (const file of await listDirectoryFiles(root)) {
+    const relative = path.relative(root, file).split(path.sep).join("/");
+    if (!relative) continue;
+    const nameBuffer = Buffer.from(relative, "utf8");
+    const content = await fs.readFile(file);
+    const compressed = await deflateRaw(content);
+    const checksum = crc32(content);
+    const localPart = zipLocalHeader(nameBuffer, compressed, content, checksum, timeParts);
+    const centralPart = zipCentralDirectoryHeader(nameBuffer, compressed, content, checksum, offset, timeParts);
+    localParts.push(localPart);
+    centralParts.push(centralPart);
+    offset += localPart.length;
+  }
+  const centralDirectoryOffset = offset;
+  const centralDirectory = Buffer.concat(centralParts);
+  const footer = zipEndOfCentralDirectory(centralParts.length, centralDirectory.length, centralDirectoryOffset);
+  await fs.mkdir(path.dirname(outputFile), { recursive: true });
+  await fs.writeFile(outputFile, Buffer.concat([...localParts, centralDirectory, footer]));
+}
+
+function isPathLike(command) {
+  return command.includes("/") || command.includes("\\") || /^[a-zA-Z]:/.test(command);
+}
+
+function unique(values) {
+  return [...new Set(values.filter(Boolean))];
+}
+
+export function getSofficeCandidates(env = process.env, platform = process.platform) {
+  const configured = [env.SOFFICE_PATH, env.LIBREOFFICE_PATH];
+  const platformCandidates =
+    platform === "win32"
+      ? [
+          "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
+          "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
+          "soffice.exe",
+          "soffice",
+        ]
+      : platform === "darwin"
+        ? [
+            "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+            "/opt/homebrew/bin/soffice",
+            "/usr/local/bin/soffice",
+            "soffice",
+          ]
+        : ["/usr/bin/soffice", "/usr/local/bin/soffice", "soffice"];
+  return unique([...configured, ...platformCandidates]);
+}
+
 async function commandExists(command) {
   try {
     await execFile(command, ["--version"]);
@@ -200,9 +410,9 @@ async function commandExists(command) {
 }
 
 async function resolveSoffice(required = false) {
-  const candidates = ["/opt/homebrew/bin/soffice", "/usr/local/bin/soffice", "soffice"];
+  const candidates = getSofficeCandidates();
   for (const candidate of candidates) {
-    if (candidate.includes("/") && !(await fileExists(candidate))) continue;
+    if (isPathLike(candidate) && !(await fileExists(candidate))) continue;
     if (await commandExists(candidate)) return candidate;
   }
   if (required) throw new Error("需要 LibreOffice 的 soffice 命令来转换 .xls 文件");
@@ -231,7 +441,7 @@ async function ensureXlsx(file, label) {
 
 async function extractXlsx(file, label) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), `course-grade-${label}-`));
-  await execFile("/usr/bin/unzip", ["-q", file, "-d", directory]);
+  await extractZipFile(file, directory);
   return directory;
 }
 
@@ -787,7 +997,7 @@ async function createWorkbook(classConfig, scores, config) {
   await fs.mkdir(outputDir, { recursive: true });
   const rawDir = await fs.mkdtemp(path.join(os.tmpdir(), "course-grade-output-"));
   const rawFile = path.join(rawDir, classConfig.output_name);
-  await execFile("/usr/bin/zip", ["-q", "-r", rawFile, "."], { cwd: directory });
+  await createZipFileFromDirectory(directory, rawFile);
   const finalFile = path.join(outputDir, classConfig.output_name);
   await fs.rm(finalFile, { force: true });
   const soffice = await resolveSoffice(false);
@@ -867,7 +1077,18 @@ async function main() {
   throw new Error(usage());
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+export async function isCliEntryPoint(moduleUrl, argvPath) {
+  if (!argvPath) return false;
+  const modulePath = fileURLToPath(moduleUrl);
+  try {
+    const [moduleRealPath, argvRealPath] = await Promise.all([fs.realpath(modulePath), fs.realpath(argvPath)]);
+    return moduleRealPath === argvRealPath;
+  } catch {
+    return path.resolve(modulePath) === path.resolve(argvPath);
+  }
+}
+
+if (await isCliEntryPoint(import.meta.url, process.argv[1])) {
   main().catch((error) => {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 1;

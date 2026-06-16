@@ -1,12 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
   assertGenerationConfirmed,
   calculateAttendanceScore,
   calculateProgressScore,
   calculateWeightedTotal,
+  createZipFileFromDirectory,
+  extractZipFile,
+  getSofficeCandidates,
   getPresetRules,
+  isCliEntryPoint,
   parseWorksheetXml,
   validateConfig,
 } from "./grade-calculator.mjs";
@@ -98,6 +106,48 @@ test("worksheet parser keeps shared strings after self-closing blank cells in th
   assert.equal(rows[5][0], "");
   assert.equal(rows[5][1], "");
   assert.equal(rows[5][4], "考勤10%");
+});
+
+test("zip helpers round-trip workbook-like directories without platform zip commands", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "course-grade-zip-test-"));
+  const source = path.join(root, "source");
+  const extracted = path.join(root, "extracted");
+  const zipFile = path.join(root, "sample.xlsx");
+  await fs.mkdir(path.join(source, "xl", "worksheets"), { recursive: true });
+  await fs.writeFile(path.join(source, "[Content_Types].xml"), "<Types/>");
+  await fs.writeFile(path.join(source, "xl", "worksheets", "sheet1.xml"), "<worksheet>数据</worksheet>");
+
+  await createZipFileFromDirectory(source, zipFile);
+  await extractZipFile(zipFile, extracted);
+
+  assert.equal(await fs.readFile(path.join(extracted, "[Content_Types].xml"), "utf8"), "<Types/>");
+  assert.equal(await fs.readFile(path.join(extracted, "xl", "worksheets", "sheet1.xml"), "utf8"), "<worksheet>数据</worksheet>");
+});
+
+test("soffice candidates include environment override plus Windows and macOS defaults", () => {
+  const windowsCandidates = getSofficeCandidates(
+    { SOFFICE_PATH: "D:\\LibreOffice\\program\\soffice.exe" },
+    "win32",
+  );
+  assert.equal(windowsCandidates[0], "D:\\LibreOffice\\program\\soffice.exe");
+  assert.ok(windowsCandidates.includes("C:\\Program Files\\LibreOffice\\program\\soffice.exe"));
+  assert.ok(windowsCandidates.includes("C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe"));
+  assert.ok(windowsCandidates.includes("soffice.exe"));
+
+  const macCandidates = getSofficeCandidates({}, "darwin");
+  assert.ok(macCandidates.includes("/Applications/LibreOffice.app/Contents/MacOS/soffice"));
+  assert.ok(macCandidates.includes("/opt/homebrew/bin/soffice"));
+  assert.ok(macCandidates.includes("/usr/local/bin/soffice"));
+});
+
+test("cli entry point detection accepts realpath-equivalent script paths", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "course-grade-entry-test-"));
+  const realScript = path.join(root, "grade-calculator.mjs");
+  const linkedScript = path.join(root, "linked-grade-calculator.mjs");
+  await fs.writeFile(realScript, "");
+  await fs.symlink(realScript, linkedScript);
+
+  assert.equal(await isCliEntryPoint(pathToFileURL(realScript).href, linkedScript), true);
 });
 
 test("generation requires explicit confirmation", () => {

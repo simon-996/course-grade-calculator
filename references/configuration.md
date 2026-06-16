@@ -41,7 +41,13 @@
 }
 ```
 
-Use absolute paths. Remove the inspection-only `stats` field if desired; generation ignores it.
+Use absolute paths. POSIX, macOS, and Windows paths are supported. In JSON, Windows backslashes must be escaped, for example `D:\\课程数据\\网页设计与制作`. Remove the inspection-only `stats` field if desired; generation ignores it.
+
+## Platform and file conversion
+
+The calculator runs on native macOS, native Windows, Linux, and WSL with Node.js 18 or newer. `.xlsx` workbooks use built-in ZIP handling, so system `zip` and `unzip` commands are not required.
+
+LibreOffice is required only when reading `.xls` input files or using an `.xls` template. Set `SOFFICE_PATH` or `LIBREOFFICE_PATH` to the `soffice` executable if it is not discoverable automatically.
 
 ## Attendance rules
 
